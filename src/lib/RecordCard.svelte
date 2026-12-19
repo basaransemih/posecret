@@ -1,5 +1,9 @@
 <script lang="ts">
+	import Code from './Code.svelte';
 	import {
+		Star,
+		Folder,
+		RotateCcw,
 		Check,
 		Copy,
 		Eye,
@@ -21,6 +25,8 @@
 	import { onDestroy } from 'svelte';
 	let {
 		reused,
+		update,
+		fill,
 		record,
 		edit,
 		remove,
@@ -28,6 +34,8 @@
 		selectedTag = $bindable(),
 	}: {
 		reused: boolean;
+		update: (r: VaultRecord) => void;
+		fill?: () => void;
 		record: VaultRecord;
 		edit: () => void;
 		remove: () => void;
@@ -69,41 +77,63 @@
 			<h3 title={record.title}>{record.title}</h3>
 			<p>{record.type === 'password' ? record.username || 'Parola' : 'Gizli not'}</p>
 		</div>
+		{#if !record.deletedAt}<button
+				class="icon"
+				aria-label="Favori"
+				aria-pressed={!!record.favorite}
+				onclick={() => update({ ...record, favorite: !record.favorite })}
+			>
+				<Star fill={record.favorite ? 'currentColor' : 'none'} />
+			</button>{/if}
 		<DropdownMenu>
 			<DropdownMenuTrigger class="icon" aria-label={record.title + ' seçenekleri'}>
 				<MoreHorizontal />
 			</DropdownMenuTrigger>
 			<DropdownMenuContent align="end">
-				<DropdownMenuItem onSelect={edit}><Pencil />Düzenle</DropdownMenuItem><DropdownMenuItem
-					variant="destructive"
-					onSelect={remove}
-				>
-					<Trash2 />Sil
+				{#if record.deletedAt}<DropdownMenuItem
+						onSelect={() => update({ ...record, deletedAt: undefined })}
+					>
+						<RotateCcw />Geri yükle
+					</DropdownMenuItem>{:else}<DropdownMenuItem onSelect={edit}>
+						<Pencil />Düzenle
+					</DropdownMenuItem>{/if}<DropdownMenuItem variant="destructive" onSelect={remove}>
+					<Trash2 />{record.deletedAt ? 'Kalıcı sil' : 'Çöpe taşı'}
 				</DropdownMenuItem>
 			</DropdownMenuContent>
 		</DropdownMenu>
 	</div>
-	{#if record.type === 'password'}
-		{@const value = record.password}
-		<div class="secret">
-			<code>{revealed ? value || '—' : '••••••••••••'}</code>
-			<button
-				class="icon"
-				aria-label={revealed ? 'Parolayı gizle' : 'Parolayı göster'}
-				onclick={() => (revealed = !revealed)}
-			>
-				{#if revealed}<EyeOff />{:else}<Eye />{/if}
-			</button>
-			<button class="icon" aria-label="Parolayı kopyala" onclick={() => copy(value)} disabled={!value}>
-				{#if copied}<Check class="success" />{:else}<Copy />{/if}
-			</button>
-		</div>
+	{#if record.deletedAt}
+		<button class="btn outlined" onclick={() => update({ ...record, deletedAt: undefined })}>
+			<RotateCcw />Geri yükle
+		</button>
+	{:else}
+		{#if record.folder}<p class="folder"><Folder />{record.folder}</p>{/if}
+		{#if record.type === 'password'}
+			{#if fill && record.password}<button class="btn primary" onclick={fill}>
+					Bu hesapla doldur
+				</button>{/if}
+			{#if record.totp}<Code secret={record.totp} {copy} />{/if}
+			{@const value = record.password}
+			<div class="secret">
+				<code>{revealed ? value || '—' : '••••••••••••'}</code>
+				<button
+					class="icon"
+					aria-label={revealed ? 'Parolayı gizle' : 'Parolayı göster'}
+					onclick={() => (revealed = !revealed)}
+				>
+					{#if revealed}<EyeOff />{:else}<Eye />{/if}
+				</button>
+				<button class="icon" aria-label="Parolayı kopyala" onclick={() => copy(value)} disabled={!value}>
+					{#if copied}<Check class="success" />{:else}<Copy />{/if}
+				</button>
+			</div>
+		{/if}
+		{#if reused}<p class="reuse">Bu parola başka bir kayıtta da kullanılıyor.</p>{/if}
+		{#if record.notes}<p class="notes">{record.notes}</p>{/if}
+		{#if link}<a href={link} rel="noopener noreferrer" target="_blank">
+				<ExternalLink /><span>{link.replace(/^https?:\/\//, '')}</span>
+			</a>{/if}
 	{/if}
-	{#if reused}<p class="reuse">Bu parola başka bir kayıtta da kullanılıyor.</p>{/if}
-	{#if record.notes}<p class="notes">{record.notes}</p>{/if}
-	{#if link}<a href={link} rel="noopener noreferrer" target="_blank">
-			<ExternalLink /><span>{link.replace(/^https?:\/\//, '')}</span>
-		</a>{/if}
 	<footer class="row">
 		<div class="chips">
 			{#each record.tags as tag}<button

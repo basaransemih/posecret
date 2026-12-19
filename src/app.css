@@ -1210,3 +1210,77 @@ header,
 	font-size: 13px;
 	font-weight: 650;
 }
+.folder,
+.checkline,
+.code button {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 44px;
+	overflow-wrap: anywhere;
+}
+.checkline input {
+	margin: 0;
+	accent-color: var(--primary);
+	width: 18px;
+	height: 18px;
+}
+.code,
+.folder,
+.fine {
+	font-size: 13px;
+	color: var(--sub);
+}
+.folder {
+	min-height: 0;
+}
+.folder-nav {
+	width: 100%;
+	overflow-wrap: anywhere;
+	text-align: left;
+}
+nav details {
+	min-width: 0;
+}
+nav summary {
+	padding: 0 12px;
+}
+.code {
+	border-block: 1px solid var(--border);
+	color: var(--blue);
+}
+.history {
+	margin: 8px 0;
+}
+.record-head {
+	gap: 8px;
+}
+.record-head .icon[aria-pressed='true'] {
+	color: var(--blue);
+}
+.stats button[aria-pressed='true'] {
+	border-color: var(--primary);
+	background: var(--soft);
+}
+.section-gap {
+	height: 24px;
+}
+.intro h1,
+.crumb {
+	overflow-wrap: anywhere;
+}
+.bio {
+	width: 100%;
+}
+@media (max-width: 680px) {
+	.intro h1 {
+		padding-right: 134px;
+	}
+	.record-head {
+		gap: 4px;
+	}
+	.record-head .tile {
+		width: 32px;
+		height: 32px;
+	}
+}

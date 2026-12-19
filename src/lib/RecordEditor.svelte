@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { Dices, ChevronDown, KeyRound, StickyNote } from '@lucide/svelte';
+	import { authenticator } from './totp';
 	import Modal from './Modal.svelte';
 	import PasswordInput from './PasswordInput.svelte';
 	import { Button } from './components/ui/button';
@@ -17,6 +18,9 @@
 	} = $props();
 
 	let type = $state<'password' | 'bookmark'>('password');
+	let folder = $state(''),
+		favorite = $state(false),
+		totp = $state('');
 	let title = $state('');
 	let username = $state('');
 	let password = $state('');
@@ -34,6 +38,9 @@
 
 	$effect(() => {
 		type = record?.type ?? 'password';
+		folder = record?.folder ?? '';
+		favorite = record?.favorite ?? false;
+		totp = record?.type === 'password' ? (record.totp ?? '') : '';
 		title = record?.title ?? '';
 		username = record?.type === 'password' ? record.username : '';
 		password = record?.type === 'password' ? record.password : '';
@@ -75,9 +82,19 @@
 			error = 'Başlık gerekli.';
 			return;
 		}
+		if (type === 'password' && totp.trim()) {
+			try {
+				authenticator(totp);
+			} catch {
+				error = 'Geçerli bir Base32 anahtarı veya TOTP bağlantısı gir.';
+				return;
+			}
+		}
 		saving = true;
 		error = null;
 		const base = {
+			folder: folder.trim(),
+			favorite,
 			id: record?.id ?? crypto.randomUUID(),
 			title: title.trim(),
 			tags: [
@@ -97,6 +114,7 @@
 			if (type === 'password') {
 				const value: PasswordRecord = {
 					...base,
+					totp: totp.trim(),
 					type: 'password',
 					username: username.trim(),
 					password,
@@ -169,6 +187,35 @@
 				</details>
 			</div>
 		{/if}
+		{#if type === 'password'}
+			<details>
+				<summary>Doğrulama kodu {totp ? '· Etkin' : ''}</summary>
+				<label for="totp">TOTP gizli anahtarı</label><PasswordInput
+					id="totp"
+					bind:value={totp}
+					autocomplete="off"
+					placeholder="Base32 veya otpauth://totp/"
+				/>
+				<p class="fine">Parola ve kod anahtarı aynı kasada saklanır.</p>
+			</details>
+			{#if record?.type === 'password' && record.history?.length}
+				<details>
+					<summary>Parola geçmişi ({record.history.length})</summary>
+					{#each record.history as entry, i}
+						<div class="history">
+							<label for={'old' + i}>
+								{new Date(entry.date).toLocaleDateString('tr-TR')}
+							</label><PasswordInput id={'old' + i} value={entry.value} readonly autocomplete="off" />
+							<Button variant="link" onclick={() => (password = entry.value)}>Bu parolayı kullan</Button>
+						</div>
+					{/each}
+				</details>
+			{/if}
+		{/if}
+		<label>
+			Klasör<input bind:value={folder} maxlength="64" list="folders" placeholder="Örn. İş" />
+		</label>
+		<label class="checkline"><input type="checkbox" bind:checked={favorite} />Favorilere ekle</label>
 		<label>Web sitesi<input bind:value={url} type="url" placeholder="https://" /></label>
 		<label>
 			{type === 'bookmark' ? 'Gizli not' : 'Notlar'}<textarea

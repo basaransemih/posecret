@@ -11,7 +11,9 @@ export default defineConfig({
 		tailwindcss(),
 		sveltekit({
 			adapter:
-				process.env.POSECRET_ANDROID === '1' ? staticAdapter({ fallback: 'index.html' }) : adapter(),
+				process.env.POSECRET_ANDROID === '1' || process.env.POSECRET_STATIC === '1'
+					? staticAdapter({ fallback: 'index.html' })
+					: adapter(),
 			preprocess: vitePreprocess(),
 		}),
 	],

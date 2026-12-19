@@ -2,6 +2,10 @@ import { decryptVault, encryptVault, isEncryptedVault, type EncryptedVault } fro
 import { readLegacyVault, readVault, removeLegacyVault, writeVault } from './storage';
 
 export interface RecordBase {
+	favorite?: boolean;
+	folder?: string;
+	deletedAt?: string;
+
 	id: string;
 	type: 'password' | 'bookmark';
 	title: string;
@@ -11,6 +15,8 @@ export interface RecordBase {
 }
 
 export interface PasswordRecord extends RecordBase {
+	totp?: string;
+	history?: { value: string; date: string }[];
 	type: 'password';
 	username: string;
 	password: string;
@@ -30,6 +36,16 @@ function isVaultRecord(value: unknown): value is VaultRecord {
 	if (!value || typeof value !== 'object') return false;
 	const record = value as Partial<VaultRecord>;
 	return (
+		(record.favorite === undefined || typeof record.favorite === 'boolean') &&
+		(record.folder === undefined || typeof record.folder === 'string') &&
+		(record.deletedAt === undefined || typeof record.deletedAt === 'string') &&
+		(record.type !== 'password' ||
+			((record.totp === undefined || typeof record.totp === 'string') &&
+				(record.history === undefined ||
+					(Array.isArray(record.history) &&
+						record.history.every(
+							(entry) => entry && typeof entry.value === 'string' && typeof entry.date === 'string',
+						))))) &&
 		typeof record.id === 'string' &&
 		(record.type === 'password' || record.type === 'bookmark') &&
 		typeof record.title === 'string' &&
@@ -78,11 +94,16 @@ class VaultStore {
 
 	async create(password: string, userId: string): Promise<void> {
 		this.ensurePassword(password);
+		const epoch = this.epoch;
 		this.busy = true;
 		this.error = null;
 		try {
 			const envelope = await encryptVault(password, []);
 			await writeVault(userId, envelope);
+			if (epoch !== this.epoch) {
+				if (this.ownerId === userId) this.hasVault = true;
+				return;
+			}
 			this.ownerId = userId;
 			this.envelope = envelope;
 			this.keyPassword = password;
@@ -99,6 +120,7 @@ class VaultStore {
 
 	async unlock(password: string): Promise<void> {
 		if (!this.ownerId) throw new Error('Önce kullanıcı hesabına giriş yapın.');
+		const epoch = this.epoch;
 		this.busy = true;
 		this.error = null;
 		try {
@@ -111,11 +133,13 @@ class VaultStore {
 			if (!envelope) throw new Error('Bu hesap için açılacak kasa bulunamadı.');
 			const records: unknown = await decryptVault(password, envelope);
 			if (!validRecords(records)) throw new Error('Çözülen kasa kayıt biçimi geçersiz.');
+			if (epoch !== this.epoch) return;
 			if (migratingLegacy) {
 				await writeVault(this.ownerId, envelope);
 				removeLegacyVault();
 				this.legacyAvailable = false;
 			}
+			if (epoch !== this.epoch) return;
 			this.records = records;
 			this.envelope = envelope;
 			this.keyPassword = password;
@@ -124,18 +148,19 @@ class VaultStore {
 		} catch (error) {
 			this.records = [];
 			this.keyPassword = null;
-			const missingVault = error instanceof Error && error.message === 'Bu hesap için açılacak kasa bulunamadı.';
+			const missingVault =
+				error instanceof Error && error.message === 'Bu hesap için açılacak kasa bulunamadı.';
 			if (missingVault) this.hasVault = false;
-			const message = error instanceof Error && (
-				error.message.startsWith('Şifreli kasa buluttan alınamadı:') ||
-				error.message.startsWith('Şifreli kasa buluta kaydedilemedi:') ||
-				error.message.startsWith('Eski cihaz kasası') ||
-				error.message.startsWith('Eski cihaz kasasının')
-			)
-				? error.message
-				: missingVault
-					? 'Bu hesapta kayıtlı kasa bulunamadı. Yeni bir kasa oluşturmak için aşağıdan devam edebilirsin.'
-					: 'Kasa parolası yanlış veya kasa verisi bozuk.';
+			const message =
+				error instanceof Error &&
+				(error.message.startsWith('Şifreli kasa buluttan alınamadı:') ||
+					error.message.startsWith('Şifreli kasa buluta kaydedilemedi:') ||
+					error.message.startsWith('Eski cihaz kasası') ||
+					error.message.startsWith('Eski cihaz kasasının'))
+					? error.message
+					: missingVault
+						? 'Bu hesapta kayıtlı kasa bulunamadı. Yeni bir kasa oluşturmak için aşağıdan devam edebilirsin.'
+						: 'Kasa parolası yanlış veya kasa verisi bozuk.';
 			this.error = message;
 			throw new Error(message, { cause: error });
 		} finally {
@@ -144,6 +169,7 @@ class VaultStore {
 	}
 
 	lock(): void {
+		this.epoch++;
 		this.records = [];
 		this.keyPassword = null;
 		this.locked = true;
@@ -154,6 +180,13 @@ class VaultStore {
 		const now = new Date().toISOString();
 		const existing = this.records.find((item) => item.id === record.id);
 		const nextRecord = { ...record, updatedAt: now };
+		if (existing?.type === 'password' && nextRecord.type === 'password') {
+			const history = existing.history ?? [];
+			nextRecord.history =
+				existing.password && existing.password !== nextRecord.password
+					? [{ value: existing.password, date: now }, ...history].slice(0, 5)
+					: history;
+		}
 		if (!existing) nextRecord.createdAt = now;
 		const nextRecords = existing
 			? this.records.map((item) => (item.id === record.id ? nextRecord : item))
@@ -162,7 +195,10 @@ class VaultStore {
 	}
 
 	async deleteRecord(id: string): Promise<void> {
-		await this.persist(this.records.filter((record) => record.id !== id));
+		const item = this.records.find((r) => r.id === id);
+		if (!item) return;
+		if (item.deletedAt) await this.persist(this.records.filter((r) => r.id !== id));
+		else await this.saveRecord({ ...item, deletedAt: new Date().toISOString() });
 	}
 
 	async exportEncrypted(): Promise<EncryptedVault> {
@@ -174,13 +210,11 @@ class VaultStore {
 	async importEncrypted(value: unknown): Promise<void> {
 		if (this.keyPassword === null) throw new Error('Önce kasanın kilidini açın.');
 		if (!isEncryptedVault(value)) throw new Error('Dosya geçerli bir Posecret şifreli kasası değil.');
+		const epoch = this.epoch;
 		const records: unknown = await decryptVault(this.keyPassword, value);
+		if (epoch !== this.epoch) throw new Error('Kasa kilitlendi.');
 		if (!validRecords(records)) throw new Error('İçe aktarılan kasanın kayıt biçimi geçersiz.');
-		const encryptedCurrent = await encryptVault(this.keyPassword, records);
-		if (!this.ownerId) throw new Error('Önce kullanıcı hesabına giriş yapın.');
-		await writeVault(this.ownerId, encryptedCurrent);
-		this.records = records;
-		this.envelope = encryptedCurrent;
+		await this.persist(records);
 		this.error = null;
 	}
 
@@ -197,13 +231,26 @@ class VaultStore {
 		this.initialized = false;
 	}
 
+	private epoch = 0;
+	private writing = false;
 	private async persist(records: VaultRecord[]): Promise<void> {
 		if (this.keyPassword === null) throw new Error('Kasa kilitli; değişiklik kaydedilemedi.');
-		const envelope = await encryptVault(this.keyPassword, records);
-		if (!this.ownerId) throw new Error('Önce kullanıcı hesabına giriş yapın.');
-		await writeVault(this.ownerId, envelope);
-		this.records = records;
-		this.envelope = envelope;
+		if (this.writing) throw new Error('Önceki işlem sürüyor.');
+		this.writing = true;
+		const owner = this.ownerId,
+			epoch = this.epoch;
+		try {
+			const envelope = await encryptVault(this.keyPassword, records);
+			if (!this.keyPassword || owner !== this.ownerId || epoch !== this.epoch)
+				throw new Error('Kasa kilitlendi.');
+			if (!this.ownerId) throw new Error('Önce kullanıcı hesabına giriş yapın.');
+			await writeVault(this.ownerId, envelope);
+			if (this.locked || owner !== this.ownerId || epoch !== this.epoch) return;
+			this.records = records;
+			this.envelope = envelope;
+		} finally {
+			this.writing = false;
+		}
 	}
 
 	private ensurePassword(password: string): void {

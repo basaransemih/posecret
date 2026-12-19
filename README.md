@@ -42,3 +42,11 @@ This MVP has not had an independent security audit. Production deployments shoul
 Choose an idle lock interval in the sidebar (1–15 minutes). Repeated non-empty passwords are flagged locally while the vault is open. Neither the setting nor these warnings change the encrypted record format.
 
 For the companion Android project set POSECRET_ANDROID=1 before running npm run build. The static bundle is written to build/. Only publishable Supabase client configuration belongs in it.
+
+## Vault collections
+
+The encrypted records now support optional favorite, folder, deletedAt, history and totp fields. Trash is retained until explicitly purged. Only the last five replaced passwords are kept. Encrypted exports include trash, history and TOTP seeds. Upgrade all clients before editing to avoid losing metadata on older clients. The security view checks length, reuse and presence of a TOTP seed locally. It does not query external breach services.
+
+## Vercel
+
+Import the repository on Vercel as Other. Add PUBLIC_SUPABASE_URL and PUBLIC_SUPABASE_ANON_KEY (publishable client key only) as project environment variables. vercel.json defines the static build and response headers. Add the deployed HTTPS domain to the Supabase authentication redirect allowlist before using email confirmation.

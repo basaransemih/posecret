@@ -1,6 +1,9 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import {
+		Star,
+		Fingerprint,
+		Folder,
 		ArrowDownToLine,
 		ArrowUpFromLine,
 		ArrowRight,
@@ -56,10 +59,87 @@
 	let editingRecord = $state<VaultRecord | null>(null);
 	let drawer = $state(false);
 	let pending = $state<VaultRecord | null>(null);
+	type Section = 'all' | 'favorites' | 'trash' | 'security' | 'folder';
+	let section = $state<Section>('all'),
+		folder = $state(''),
+		risk = $state('all');
+	const active = $derived(vault.records.filter((r) => !r.deletedAt)),
+		trash = $derived(vault.records.filter((r) => r.deletedAt));
+	const favorites = $derived(active.filter((r) => r.favorite)),
+		folders = $derived([...new Set(active.map((r) => r.folder).filter((x): x is string => !!x))].sort());
+	const short = $derived(active.filter((r) => r.type === 'password' && r.password.length < 12));
+	const reused = $derived(active.filter((r) => r.type === 'password' && repeated.has(r.password)));
+	const missing = $derived(active.filter((r) => r.type === 'password' && !r.totp));
+	const checks = $derived([
+		{ id: 'short', label: '12 karakterden kısa', rows: short },
+		{ id: 'reused', label: 'Tekrarlanan parolalar', rows: reused },
+		{ id: 'missing', label: 'TOTP kaydı yok', rows: missing },
+	]);
+	const sections = $derived([
+		{ id: 'favorites', name: 'Favoriler', icon: Star, count: favorites.length },
+		{ id: 'security', name: 'Güvenlik merkezi', icon: ShieldCheck, count: null },
+		{ id: 'trash', name: 'Çöp kutusu', icon: Trash2, count: trash.length },
+	] as const);
+	const heading = $derived(
+		section === 'folder' ? folder : (sections.find((x) => x.id === section)?.name ?? 'Kasam'),
+	);
+	const scoped = $derived(
+		section === 'trash'
+			? trash
+			: section === 'favorites'
+				? favorites
+				: section === 'folder'
+					? active.filter((r) => r.folder === folder)
+					: section === 'security'
+						? (checks.find((c) => c.id === risk)?.rows ?? active.filter((r) => r.type === 'password'))
+						: active,
+	);
+	function navigate(next: Section, name = '') {
+		section = next;
+		folder = name;
+		risk = 'all';
+		drawer = false;
+		selectedTag = '';
+		query = '';
+		selectedType = 'all';
+	}
+	async function update(record: VaultRecord) {
+		try {
+			await vault.saveRecord(record);
+			notify(section === 'trash' ? 'Kayıt geri yüklendi' : 'Kayıt güncellendi');
+		} catch {
+			notify('Değişiklik kaydedilemedi');
+		}
+	}
+	type Bridge = { postMessage: (s: string) => void; onmessage: (e: MessageEvent) => void };
+	let native = $state<Bridge>(),
+		enroll = $state(false),
+		enabled = $state(false),
+		targetApp = $state(''),
+		supported = $state(false);
+	function send(action: string, password = '') {
+		native?.postMessage(JSON.stringify({ action, id: auth.user?.id, password }));
+	}
+	$effect(() => {
+		if (auth.user && native && vault.locked) {
+			enabled = false;
+			enroll = false;
+			send('status');
+		}
+	});
+	function fillRecord(r: VaultRecord) {
+		if (r.type === 'password' && !r.deletedAt && targetApp)
+			native?.postMessage(
+				JSON.stringify({ action: 'fill', username: r.username, password: r.password }),
+			);
+	}
 	let deleting = $state(false);
 	let deletionError = $state('');
 	$effect(() => {
 		if (vault.locked || !auth.user) {
+			section = 'all';
+			folder = '';
+			risk = 'all';
 			showEditor = false;
 			editingRecord = null;
 			pending = null;
@@ -79,12 +159,12 @@
 	let refreshIdleTimer = () => {};
 
 	const tags = $derived([...new Set(vault.records.flatMap((record) => record.tags))].sort());
-	const passwordCount = $derived(vault.records.filter((record) => record.type === 'password').length);
-	const bookmarkCount = $derived(vault.records.filter((record) => record.type === 'bookmark').length);
+	const passwordCount = $derived(active.filter((record) => record.type === 'password').length);
+	const bookmarkCount = $derived(active.filter((record) => record.type === 'bookmark').length);
 	const repeated = $derived.by(() => {
 		const seen = new Set<string>(),
 			duplicates = new Set<string>();
-		for (const item of vault.records) {
+		for (const item of active) {
 			if (item.type !== 'password' || !item.password) continue;
 			if (seen.has(item.password)) duplicates.add(item.password);
 			seen.add(item.password);
@@ -93,7 +173,7 @@
 	});
 	const filteredRecords = $derived.by(() => {
 		const search = query.trim().toLocaleLowerCase();
-		return vault.records.filter((record) => {
+		return scoped.filter((record) => {
 			const matchesType = selectedType === 'all' || record.type === selectedType;
 			const matchesTag = !selectedTag || record.tags.includes(selectedTag);
 			const matchesQuery =
@@ -117,10 +197,33 @@
 			await auth.initialize();
 			if (auth.user) await vault.initialize(auth.user.id);
 		})();
+		if ('PosecretNative' in window) {
+			native = window.PosecretNative as Bridge;
+			native.onmessage = async (e) => {
+				const msg = JSON.parse(e.data);
+				if (msg.action === 'target') {
+					targetApp = msg.target;
+					return;
+				}
+				if (msg.id !== auth.user?.id) return;
+				if (msg.action === 'password' && vault.locked && !vault.busy && !document.hidden) {
+					try {
+						await vault.unlock(msg.password);
+						refreshIdleTimer();
+					} catch {
+						if (vault.error?.includes('parolası yanlış')) send('disable');
+					}
+				} else if (msg.action === 'status') {
+					enabled = msg.enabled;
+					supported = msg.supported;
+				} else if (msg.action === 'error') notify('Biyometrik işlem tamamlanamadı');
+			};
+			send('target');
+		}
 		const saved = Number(localStorage.getItem('posecret.idleMinutes'));
 		if (lockOptions.includes(saved)) minutes = saved;
 		const backgroundLock = () => {
-			if (!vault.locked) vault.lock();
+			vault.lock();
 			masterPassword = '';
 			confirmation = '';
 			accountPassword = '';
@@ -172,6 +275,8 @@
 		event.preventDefault();
 		try {
 			await vault.unlock(masterPassword);
+			if (vault.locked) return;
+			if (enroll && masterPassword) send('enable', masterPassword);
 			masterPassword = '';
 			refreshIdleTimer();
 			notify('Kasan açıldı');
@@ -193,6 +298,7 @@
 		}
 		try {
 			await vault.create(masterPassword, auth.user.id);
+			if (vault.locked) return;
 			masterPassword = '';
 			confirmation = '';
 			refreshIdleTimer();
@@ -220,6 +326,7 @@
 	}
 
 	async function signOut(): Promise<void> {
+		if (native) send('disable');
 		await auth.signOut();
 		if (auth.error) {
 			notify('Oturum kapatılamadı');
@@ -240,6 +347,7 @@
 	async function saveRecord(record: VaultRecord): Promise<void> {
 		const updated = !!editingRecord;
 		await vault.saveRecord(record);
+		if (!updated) navigate('all');
 		showEditor = false;
 		editingRecord = null;
 		notify(updated ? 'Kayıt güncellendi' : 'Kayıt oluşturuldu');
@@ -251,7 +359,7 @@
 		try {
 			await vault.deleteRecord(record.id);
 			pending = null;
-			notify('Kayıt silindi');
+			notify(record.deletedAt ? 'Kayıt kalıcı olarak silindi' : 'Çöp kutusuna taşındı');
 		} catch {
 			deletionError = 'Kayıt silinemedi. Bağlantını kontrol edip tekrar dene.';
 		} finally {
@@ -307,7 +415,7 @@
 			name: 'Tüm kayıtlar',
 			label: 'Toplam kayıt',
 			icon: Layers,
-			count: vault.records.length,
+			count: active.length,
 		},
 		{ id: 'password', name: 'Parolalar', label: 'Parolalar', icon: KeyRound, count: passwordCount },
 		{
@@ -347,8 +455,9 @@
 		<nav aria-label="Kayıt türleri">
 			{#each groups as group}
 				<button
-					aria-pressed={selectedType === group.id}
+					aria-pressed={section === 'all' && selectedType === group.id}
 					onclick={() => {
+						navigate('all');
 						selectedType = group.id;
 						drawer = false;
 					}}
@@ -356,6 +465,25 @@
 					<group.icon />{group.name}<span>{group.count}</span>
 				</button>
 			{/each}
+			{#each sections as entry}<button
+					aria-pressed={section === entry.id}
+					onclick={() => navigate(entry.id)}
+				>
+					<entry.icon />{entry.name}{#if entry.count !== null}<span>{entry.count}</span>{/if}
+				</button>{/each}
+			{#if folders.length}<details>
+					<summary><Folder />Klasörler ({folders.length})</summary>
+					{#each folders as name}<button
+							class="folder-nav"
+							aria-pressed={section === 'folder' && folder === name}
+							onclick={() => navigate('folder', name)}
+						>
+							{name}
+						</button>{/each}
+				</details>{/if}
+			{#if native && !targetApp}<button onclick={() => send('settings')}>
+					<KeyRound />Otomatik doldurma
+				</button>{/if}
 		</nav>
 		<div class="protection"><ShieldCheck />Cihazda şifreleme</div>
 		<div class="timeout">
@@ -502,6 +630,19 @@
 										: 'Giriş yap'}<ArrowRight />
 						</Button>
 					</form>
+					{#if auth.user && vault.hasVault && supported}
+						{#if enabled}<Button
+								class="bio"
+								variant="outline"
+								disabled={busy}
+								onclick={() => send('unlock')}
+							>
+								<Fingerprint />Biyometriyle aç
+							</Button><Button variant="link" onclick={() => send('disable')}>Biyometriyi kapat</Button>
+						{:else}<label class="checkline">
+								<input type="checkbox" bind:checked={enroll} />Bu cihazda biyometrik kilidi etkinleştir
+							</label>{/if}
+					{/if}
 					<div class="switch">
 						{#if auth.user}{auth.user.email}
 							<Button variant="link" disabled={busy || auth.busy} onclick={signOut}>
@@ -535,7 +676,9 @@
 					</Dialog.Portal>
 				</Dialog.Root>
 				<div class="crumb">
-					<Vault /> Kasam <ChevronRight />{groups.find((g) => g.id === selectedType)?.name}
+					<Vault />
+					{heading}
+					<ChevronRight />{groups.find((g) => g.id === selectedType)?.name}
 				</div>
 				<div class="mobile"><Brand /></div>
 				<div class="tools">
@@ -552,24 +695,47 @@
 		<main class="dashboard">
 			<div class="row intro">
 				<div>
-					<h1>Kasam</h1>
-					<p>Parolalarını ve gizli bilgilerini tek bir yerde yönet.</p>
+					<h1>{heading}</h1>
+					<p>
+						{section === 'trash'
+							? 'Kayıtlar kalıcı olarak silene kadar burada kalır.'
+							: section === 'security'
+								? 'İncelemek istediğin grubu seç. TOTP bilgisi yalnızca kasadaki kayıtlara dayanır.'
+								: 'Parolalarını ve gizli bilgilerini tek bir yerde yönet.'}
+					</p>
 				</div>
 				<Button onclick={openNewRecord}><Plus />Yeni kayıt</Button>
 			</div>
-			<section class="stats" aria-label="Kasa özeti">
-				{#each groups as group}<div class="panel stat">
-						<div class="tile" class:note={group.id === 'bookmark'} class:total={group.id === 'all'}>
-							<group.icon />
-						</div>
-						<div>
-							<p>{group.label}</p>
-							<strong>{group.count}</strong>
-						</div>
-					</div>{/each}
-			</section>
-
-			{#if vault.records.length}
+			<datalist id="folders">
+				{#each folders as name}<option value={name}></option>{/each}
+			</datalist>
+			{#if targetApp}<p class="notice">Otomatik doldurma isteği · {targetApp}</p>{/if}
+			{#if section === 'security'}
+				<section class="stats">
+					{#each checks as check}<button
+							class="panel stat"
+							aria-pressed={risk === check.id}
+							onclick={() => (risk = risk === check.id ? 'all' : check.id)}
+						>
+							<div>
+								<p>{check.label}</p>
+								<strong>{check.rows.length}</strong>
+							</div>
+						</button>{/each}
+				</section>
+			{:else if section === 'all'}<section class="stats" aria-label="Kasa özeti">
+					{#each groups as group}<div class="panel stat">
+							<div class="tile" class:note={group.id === 'bookmark'} class:total={group.id === 'all'}>
+								<group.icon />
+							</div>
+							<div>
+								<p>{group.label}</p>
+								<strong>{group.count}</strong>
+							</div>
+						</div>{/each}
+				</section>
+			{:else}<div class="section-gap"></div>{/if}
+			{#if scoped.length}
 				<section class="toolbar" aria-label="Arama ve filtreler">
 					<div class="field search-field">
 						<Search /><input
@@ -607,7 +773,10 @@
 						</div>{/if}
 				</section>
 			{/if}
-			{#if !vault.records.length}
+			{#if !scoped.length && section !== 'all'}<section class="panel empty">
+					<h2>Bu bölümde kayıt yok</h2>
+					<Button variant="outline" onclick={() => navigate('all')}>Tüm kayıtlar</Button>
+				</section>{:else if !active.length}
 				<section class="panel empty">
 					<div class="tile"><Vault /></div>
 					<h2>İlk kaydını ekle</h2>
@@ -634,6 +803,8 @@
 				<section class="records" aria-label="Kasa kayıtları">
 					{#each filteredRecords as record (record.id)}
 						<RecordCard
+							{update}
+							fill={targetApp ? () => fillRecord(record) : undefined}
 							reused={record.type === 'password' && repeated.has(record.password)}
 							{record}
 							bind:selectedTag
@@ -669,8 +840,17 @@
 		/>{/if}
 	{#if pending}
 		{@const target = pending}
-		<Modal title="Kayıt silinsin mi?" compact busy={deleting} close={() => (pending = null)}>
-			<p>“{target.title}” kasandan kalıcı olarak silinecek. Bu işlemi geri alamazsın.</p>
+		<Modal
+			title={target.deletedAt ? 'Kalıcı olarak silinsin mi?' : 'Çöpe taşınsın mı?'}
+			compact
+			busy={deleting}
+			close={() => (pending = null)}
+		>
+			<p>
+				“{target.title}” {target.deletedAt
+					? 'kalıcı olarak silinecek. Bu işlemi geri alamazsın.'
+					: 'çöpe taşınacak. Daha sonra geri yükleyebilirsin.'}
+			</p>
 			{#if deletionError}<p class="error" role="alert">{deletionError}</p>{/if}
 			<div class="actions">
 				<Button data-initial variant="outline" disabled={deleting} onclick={() => (pending = null)}>
@@ -681,7 +861,7 @@
 					aria-busy={deleting}
 					onclick={() => deleteRecord(target)}
 				>
-					<Trash2 />{deleting ? 'Siliniyor…' : 'Sil'}
+					<Trash2 />{deleting ? 'İşleniyor…' : target.deletedAt ? 'Kalıcı sil' : 'Çöpe taşı'}
 				</Button>
 			</div>
 		</Modal>
