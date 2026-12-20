@@ -39,7 +39,7 @@ This MVP has not had an independent security audit. Production deployments shoul
 
 ## Additional controls
 
-Choose an idle lock interval in the sidebar (1–15 minutes). Repeated non-empty passwords are flagged locally while the vault is open. Neither the setting nor these warnings change the encrypted record format.
+Choose an idle lock interval in the sidebar (1ï¿½15 minutes). Repeated non-empty passwords are flagged locally while the vault is open. Neither the setting nor these warnings change the encrypted record format.
 
 For the companion Android project set POSECRET_ANDROID=1 before running npm run build. The static bundle is written to build/. Only publishable Supabase client configuration belongs in it.
 
@@ -50,3 +50,9 @@ The encrypted records now support optional favorite, folder, deletedAt, history 
 ## Vercel
 
 Import the repository on Vercel as Other. Add PUBLIC_SUPABASE_URL and PUBLIC_SUPABASE_ANON_KEY (publishable client key only) as project environment variables. vercel.json defines the static build and response headers. Add the deployed HTTPS domain to the Supabase authentication redirect allowlist before using email confirmation.
+
+## Quick unlock
+
+Use GÃ¼venlik merkezi to enable biometrics on Android or a WebAuthn passkey for this installation. A PRF-capable provider is required. Enrollment confirms the vault password and uses the passkey to wrap it locally. The encrypted binding is specific to the user and browser profile or Android installation. Clearing app data removes this binding. Keep the vault password available for recovery. Removing the binding does not delete the credential in the password manager.
+
+Account sign-in is separate. Supabase account passkey buttons appear on the web only when the project's Auth settings report passkeys enabled. Use posecret.vercel.app as the production RP ID and https://posecret.vercel.app as the allowed web origin. The Android signing certificate is associated through static/.well-known/assetlinks.json.

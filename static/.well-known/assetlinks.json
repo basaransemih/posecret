@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.get_login_creds"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "io.posecret.mobile",
+      "sha256_cert_fingerprints": ["13:FD:D3:7A:C5:C0:3F:96:C2:C0:34:11:21:3D:2D:08:86:0C:7B:76:AF:CF:38:D2:76:BB:E1:84:B4:7B:00:B0"]
+    }
+  }
+]

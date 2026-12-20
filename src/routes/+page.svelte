@@ -1,4 +1,13 @@
 <script lang="ts">
+	import {
+		createBinding,
+		forgetBinding,
+		hasBinding,
+		openBinding,
+		passkeyError,
+	} from '#lib/vaultPasskey.ts';
+	import { accountPasskeysAvailable, getSupabaseClient } from '#lib/supabase.ts';
+	import { ArrowDownAZ, LayoutList, LayoutGrid } from '@lucide/svelte';
 	import { onMount } from 'svelte';
 	import {
 		Star,
@@ -112,7 +121,7 @@
 		}
 	}
 	type Bridge = { postMessage: (s: string) => void; onmessage: (e: MessageEvent) => void };
-	let native = $state<Bridge>(),
+	let native = $state.raw<Bridge>(),
 		enroll = $state(false),
 		enabled = $state(false),
 		targetApp = $state(''),
@@ -132,6 +141,146 @@
 			native?.postMessage(
 				JSON.stringify({ action: 'fill', username: r.username, password: r.password }),
 			);
+	}
+	let deviceKeys = $state(false),
+		configuringKey = $state(false);
+	let quickReason = $state(''),
+		quickError = $state(''),
+		proof = $state(''),
+		configuring = $state(false),
+		quickBusy = $state(false),
+		webSupported = $state(false),
+		bound = $state(false),
+		accountKeys = $state(false);
+	let controller: AbortController | undefined;
+	let nativeTimeout: ReturnType<typeof setTimeout>;
+	let sort = $state('recent'),
+		compact = $state(false);
+	const available = $derived(native ? supported : webSupported);
+	const linked = $derived(native ? enabled : bound);
+	function resetQuick() {
+		controller?.abort();
+		controller = undefined;
+		clearTimeout(nativeTimeout);
+		quickBusy = false;
+		configuring = false;
+		proof = '';
+		quickError = '';
+	}
+	function requestNative(action: string, password = '') {
+		quickError = '';
+		quickBusy = true;
+		clearTimeout(nativeTimeout);
+		nativeTimeout = setTimeout(() => {
+			quickBusy = false;
+			quickError = 'Cihaz yanıt vermedi. Kasa parolanla devam edebilirsin.';
+		}, 90000);
+		send(action, password);
+	}
+	$effect(() => {
+		const id = auth.user?.id;
+		const locked = vault.locked;
+		if (id) bound = hasBinding(id);
+		if (locked || !id) resetQuick();
+	});
+	async function setupQuick(event: SubmitEvent) {
+		event.preventDefault();
+		const user = auth.user;
+		if (!user || quickBusy) return;
+		if (!vault.matchesPassword(proof)) {
+			quickError = 'Kasa parolası yanlış.';
+			return;
+		}
+		const value = proof;
+		proof = '';
+		quickError = '';
+		if (native && !configuringKey) {
+			requestNative('enable', value);
+			return;
+		}
+		const request = new AbortController();
+		controller = request;
+		quickBusy = true;
+		try {
+			await createBinding(user.id, user.email ?? 'Posecret', value, request.signal);
+			bound = true;
+			configuring = false;
+			notify('Kasa geçiş anahtarı hazır');
+		} catch (error) {
+			if (!request.signal.aborted) quickError = passkeyError(error);
+		} finally {
+			if (controller === request) quickBusy = false;
+		}
+	}
+	async function quickOpen(useKey = false) {
+		if (!auth.user || vault.busy || quickBusy) return;
+		quickError = '';
+		vault.clearError();
+		if (native && !useKey) {
+			requestNative('unlock');
+			return;
+		}
+		const request = new AbortController();
+		controller = request;
+		quickBusy = true;
+		try {
+			const value = await openBinding(auth.user.id, request.signal);
+			if (!request.signal.aborted) await unlockWith(value);
+		} catch (error) {
+			if (!request.signal.aborted) quickError = passkeyError(error);
+		} finally {
+			if (controller === request) quickBusy = false;
+		}
+	}
+	function disconnect(useKey = false) {
+		if (
+			!auth.user ||
+			!window.confirm(
+				native && !useKey
+					? 'Biyometrik kilit bu cihazdan kaldırılsın mı?'
+					: 'Kasa bağlantısı bu cihazdan kaldırılsın mı? Geçiş anahtarının kendisini cihazının parola yöneticisinden silebilirsin.',
+			)
+		)
+			return;
+		resetQuick();
+		if (native && !useKey) requestNative('disable');
+		else {
+			forgetBinding(auth.user.id);
+			bound = false;
+			notify('Geçiş anahtarı bağlantısı kaldırıldı');
+		}
+	}
+	async function unlockWith(value: string) {
+		try {
+			await vault.unlock(value);
+			if (!vault.locked) {
+				masterPassword = '';
+				refreshIdleTimer();
+				notify('Kasan açıldı');
+			}
+		} catch {
+			masterPassword = '';
+		}
+	}
+	async function accountLogin() {
+		await auth.signInWithPasskey();
+		if (auth.user) {
+			accountPassword = '';
+			await vault.initialize(auth.user.id);
+		}
+	}
+	async function registerAccountKey() {
+		quickBusy = true;
+		quickError = '';
+		try {
+			const { error } = await getSupabaseClient().auth.registerPasskey();
+			if (error) throw error;
+			notify('Hesap geçiş anahtarı oluşturuldu');
+		} catch {
+			quickError = 'Hesap anahtarı oluşturulamadı. E-posta doğrulamanı ve cihaz desteğini kontrol et.';
+		} finally {
+			quickBusy = false;
+		}
 	}
 	let deleting = $state(false);
 	let deletionError = $state('');
@@ -158,7 +307,7 @@
 	let toastTimer: ReturnType<typeof setTimeout>;
 	let refreshIdleTimer = () => {};
 
-	const tags = $derived([...new Set(vault.records.flatMap((record) => record.tags))].sort());
+	const tags = $derived([...new Set(scoped.flatMap((record) => record.tags))].sort());
 	const passwordCount = $derived(active.filter((record) => record.type === 'password').length);
 	const bookmarkCount = $derived(active.filter((record) => record.type === 'bookmark').length);
 	const repeated = $derived.by(() => {
@@ -173,23 +322,32 @@
 	});
 	const filteredRecords = $derived.by(() => {
 		const search = query.trim().toLocaleLowerCase();
-		return scoped.filter((record) => {
-			const matchesType = selectedType === 'all' || record.type === selectedType;
-			const matchesTag = !selectedTag || record.tags.includes(selectedTag);
-			const matchesQuery =
-				!search ||
-				[
-					record.title,
-					record.url,
-					record.notes,
-					...record.tags,
-					...(record.type === 'password' ? [record.username] : []),
-				]
-					.join(' ')
-					.toLocaleLowerCase()
-					.includes(search);
-			return matchesType && matchesTag && matchesQuery;
-		});
+		return scoped
+			.filter((record) => {
+				const matchesType = selectedType === 'all' || record.type === selectedType;
+				const matchesTag = !selectedTag || record.tags.includes(selectedTag);
+				const matchesQuery =
+					!search ||
+					[
+						record.title,
+						record.folder ?? '',
+						record.url,
+						record.notes,
+						...record.tags,
+						...(record.type === 'password' ? [record.username] : []),
+					]
+						.join(' ')
+						.toLocaleLowerCase()
+						.includes(search);
+				return matchesType && matchesTag && matchesQuery;
+			})
+			.sort((a, b) =>
+				sort === 'az'
+					? a.title.localeCompare(b.title, 'tr', { numeric: true })
+					: sort === 'favorite' && !!a.favorite !== !!b.favorite
+						? Number(!!b.favorite) - Number(!!a.favorite)
+						: b.updatedAt.localeCompare(a.updatedAt),
+			);
 	});
 
 	onMount(() => {
@@ -197,6 +355,12 @@
 			await auth.initialize();
 			if (auth.user) await vault.initialize(auth.user.id);
 		})();
+		compact = localStorage.getItem('posecret.view') === 'compact';
+		webSupported =
+			window.isSecureContext && typeof PublicKeyCredential !== 'undefined' && !!navigator.credentials;
+		if (webSupported && !('PosecretNative' in window))
+			void accountPasskeysAvailable().then((v) => (accountKeys = v));
+		deviceKeys = 'PosecretKeys' in window;
 		if ('PosecretNative' in window) {
 			native = window.PosecretNative as Bridge;
 			native.onmessage = async (e) => {
@@ -206,28 +370,42 @@
 					return;
 				}
 				if (msg.id !== auth.user?.id) return;
-				if (msg.action === 'password' && vault.locked && !vault.busy && !document.hidden) {
-					try {
-						await vault.unlock(msg.password);
-						refreshIdleTimer();
-					} catch {
-						if (vault.error?.includes('parolası yanlış')) send('disable');
-					}
-				} else if (msg.action === 'status') {
-					enabled = msg.enabled;
-					supported = msg.supported;
-				} else if (msg.action === 'error') notify('Biyometrik işlem tamamlanamadı');
+				if (msg.action !== 'status') {
+					quickBusy = false;
+					clearTimeout(nativeTimeout);
+				}
+				if (msg.action === 'password') {
+					if (vault.locked && !vault.busy && !document.hidden && typeof msg.password === 'string')
+						await unlockWith(msg.password);
+					return;
+				}
+				enabled = !!msg.enabled;
+				supported = !!msg.supported;
+				quickReason = msg.reason ?? '';
+				if (msg.action === 'error') {
+					quickError = msg.message || 'Biyometrik işlem tamamlanamadı.';
+					if (!vault.locked && !configuring) notify(quickError);
+				}
+				if (msg.action === 'enabled' || msg.action === 'disabled') {
+					resetQuick();
+					notify(enabled ? 'Biyometrik kilit etkin' : 'Biyometrik kilit kapalı');
+				}
 			};
 			send('target');
 		}
 		const saved = Number(localStorage.getItem('posecret.idleMinutes'));
 		if (lockOptions.includes(saved)) minutes = saved;
 		const backgroundLock = () => {
+			resetQuick();
 			vault.lock();
 			masterPassword = '';
 			confirmation = '';
 			accountPassword = '';
 		};
+		const syncDevice = () => {
+			if (!document.hidden && auth.user && native) send('status');
+		};
+		document.addEventListener('visibilitychange', syncDevice);
 		window.addEventListener('posecret-background', backgroundLock);
 		let timer: ReturnType<typeof setTimeout>;
 		const resetIdleTimer = () => {
@@ -242,6 +420,7 @@
 			if (
 				!showEditor &&
 				!pending &&
+				!configuring &&
 				!drawer &&
 				event.key === '/' &&
 				!event.ctrlKey &&
@@ -258,6 +437,8 @@
 		window.addEventListener('keydown', handleShortcuts);
 		return () => {
 			clearTimeout(timer);
+			resetQuick();
+			document.removeEventListener('visibilitychange', syncDevice);
 			window.removeEventListener('posecret-background', backgroundLock);
 			clearTimeout(toastTimer);
 			for (const event of activityEvents) window.removeEventListener(event, resetIdleTimer);
@@ -276,7 +457,8 @@
 		try {
 			await vault.unlock(masterPassword);
 			if (vault.locked) return;
-			if (enroll && masterPassword) send('enable', masterPassword);
+			quickError = '';
+			if (enroll && masterPassword) requestNative('enable', masterPassword);
 			masterPassword = '';
 			refreshIdleTimer();
 			notify('Kasan açıldı');
@@ -326,6 +508,7 @@
 	}
 
 	async function signOut(): Promise<void> {
+		resetQuick();
 		if (native) send('disable');
 		await auth.signOut();
 		if (auth.error) {
@@ -541,7 +724,7 @@
 					<h1>Kurulum gerekiyor</h1>
 					<p>{auth.error}</p>
 				{:else}
-					{@const busy = auth.user ? vault.busy : auth.busy}
+					{@const busy = quickBusy || vault.busy || auth.busy}
 					<h1>
 						{auth.user
 							? vault.hasVault
@@ -554,7 +737,7 @@
 					<p>
 						{auth.user
 							? vault.hasVault
-								? 'Kayıtlarına erişmek için kasa parolanı gir.'
+								? 'Devam etmek için kasanın kilidini aç.'
 								: 'Hesap parolandan farklı bir kasa parolası seç.'
 							: signup
 								? 'Kişisel kasan için yeni bir hesap oluştur.'
@@ -564,6 +747,28 @@
 							Bu cihazdaki eski kasa, doğru kasa parolasıyla açıldığında hesabına şifreli olarak
 							aktarılacak.
 						</p>{/if}
+					{#if auth.user && vault.hasVault && linked}
+						<div class="quick-entry">
+							<Button
+								size="lg"
+								disabled={busy || !available}
+								onclick={() => quickOpen()}
+								aria-busy={quickBusy}
+							>
+								{#if native}<Fingerprint />Parmak iziyle aç{:else}<KeyRound />Geçiş anahtarıyla aç{/if}
+							</Button>
+							<p>
+								{native
+									? 'Cihazının güçlü biyometrik doğrulamasını kullan.'
+									: 'Bu tarayıcıya bağladığın kasa anahtarını kullan.'}
+							</p>
+						</div>
+					{/if}
+					{#if auth.user && deviceKeys && bound && vault.hasVault}
+						<Button class="bio" variant="outline" disabled={busy} onclick={() => quickOpen(true)}>
+							<KeyRound />Geçiş anahtarıyla aç
+						</Button>
+					{/if}
 					<form onsubmit={auth.user ? (vault.hasVault ? unlock : createVault) : submitAccount}>
 						{#if !auth.user}
 							<div>
@@ -618,7 +823,19 @@
 						{/if}
 						{#if message}<p role="alert" class="error">{displayError(message)}</p>{/if}
 						{#if auth.notice}<p role="status" class="notice">{auth.notice}</p>{/if}
-						<Button size="lg" type="submit" disabled={busy} aria-busy={busy}>
+						{#if native && auth.user && vault.hasVault && supported && !enabled}
+							<label class="checkline optin">
+								<input type="checkbox" bind:checked={enroll} disabled={busy} /><Fingerprint />Parmak
+								iziyle açmayı etkinleştir
+							</label>
+						{/if}
+						<Button
+							variant={auth.user && linked && available ? 'outline' : 'default'}
+							size="lg"
+							type="submit"
+							disabled={busy}
+							aria-busy={busy}
+						>
 							{busy
 								? 'İşleniyor…'
 								: auth.user
@@ -630,22 +847,25 @@
 										: 'Giriş yap'}<ArrowRight />
 						</Button>
 					</form>
-					{#if auth.user && vault.hasVault && supported}
-						{#if enabled}<Button
-								class="bio"
-								variant="outline"
-								disabled={busy}
-								onclick={() => send('unlock')}
-							>
-								<Fingerprint />Biyometriyle aç
-							</Button><Button variant="link" onclick={() => send('disable')}>Biyometriyi kapat</Button>
-						{:else}<label class="checkline">
-								<input type="checkbox" bind:checked={enroll} />Bu cihazda biyometrik kilidi etkinleştir
-							</label>{/if}
+					{#if auth.user}
+						{#if quickError}<p role="alert" class="error">{quickError}</p>{/if}
+						{#if native && quickReason}<p class="fine">{quickReason}</p>
+							<Button variant="link" onclick={() => send('enrollment')}>Cihaz ayarlarını aç</Button>{/if}
+						{#if linked}<Button variant="link" disabled={busy} onclick={() => disconnect()}>
+								{native ? 'Biyometriyi kapat' : 'Kasa anahtarının bağlantısını kaldır'}
+							</Button>{/if}
+					{:else if accountKeys && !signup}<Button
+							class="bio"
+							variant="outline"
+							disabled={busy}
+							onclick={accountLogin}
+						>
+							<KeyRound />Hesap geçiş anahtarıyla giriş yap
+						</Button>
 					{/if}
 					<div class="switch">
 						{#if auth.user}{auth.user.email}
-							<Button variant="link" disabled={busy || auth.busy} onclick={signOut}>
+							<Button variant="link" disabled={busy} onclick={signOut}>
 								Oturumu kapat
 							</Button>{:else}{signup ? 'Zaten hesabın var mı?' : 'Hesabın yok mu?'}
 							<Button variant="link" disabled={busy} onclick={switchAccountMode}>
@@ -711,6 +931,72 @@
 			</datalist>
 			{#if targetApp}<p class="notice">Otomatik doldurma isteği · {targetApp}</p>{/if}
 			{#if section === 'security'}
+				<section class="access panel" aria-label="Hızlı erişim">
+					<div class="tile">
+						{#if native}<Fingerprint />{:else}<KeyRound />{/if}
+					</div>
+					<div class="access-copy">
+						<h3>{native ? 'Parmak iziyle açma' : 'Kasa geçiş anahtarı'}</h3>
+						<p>
+							{quickReason ||
+								(linked
+									? 'Bu cihazda etkin. Kasanı kilitleyip yeniden açarken kullanabilirsin.'
+									: native
+										? 'Kasa parolanı tekrar yazmadan cihazının biyometrik kilidini kullan.'
+										: webSupported
+											? 'PRF destekli geçiş anahtarıyla bu tarayıcıda kasanı aç. Hesap girişi ayrıdır.'
+											: 'Bu tarayıcı geçiş anahtarı kullanımını desteklemiyor.')}
+						</p>
+					</div>
+					{#if linked}<Button variant="outline" disabled={quickBusy} onclick={() => disconnect()}>
+							Bağlantıyı kaldır
+						</Button>
+					{:else if available}<Button
+							disabled={quickBusy}
+							onclick={() => {
+								quickError = '';
+								proof = '';
+								configuringKey = !native;
+								configuring = true;
+							}}
+						>
+							{native ? 'Etkinleştir' : 'Geçiş anahtarı oluştur'}
+						</Button>
+					{:else if native}<Button variant="outline" onclick={() => send('enrollment')}>
+							Cihaz ayarları
+						</Button>{/if}
+					{#if accountKeys}<Button variant="outline" disabled={quickBusy} onclick={registerAccountKey}>
+							Hesap anahtarı oluştur
+						</Button>{/if}
+				</section>
+				{#if deviceKeys}
+					<section class="access panel">
+						<div class="tile"><KeyRound /></div>
+						<div class="access-copy">
+							<h3>Kasa geçiş anahtarı</h3>
+							<p>
+								{bound
+									? 'Bu uygulamada etkin.'
+									: 'PRF destekli bir parola yöneticisiyle kasanı bu cihazda aç.'}
+							</p>
+						</div>
+						{#if bound}<Button variant="outline" disabled={quickBusy} onclick={() => disconnect(true)}>
+								Anahtarı kaldır
+							</Button>
+						{:else}<Button
+								disabled={quickBusy}
+								onclick={() => {
+									quickError = '';
+									proof = '';
+									configuringKey = true;
+									configuring = true;
+								}}
+							>
+								Geçiş anahtarı oluştur
+							</Button>{/if}
+					</section>
+				{/if}
+				{#if quickError && !configuring}<p role="alert" class="error">{quickError}</p>{/if}
 				<section class="stats">
 					{#each checks as check}<button
 							class="panel stat"
@@ -800,7 +1086,28 @@
 					</Button>
 				</section>
 			{:else}
-				<section class="records" aria-label="Kasa kayıtları">
+				<div class="result-tools">
+					<h3>{filteredRecords.length} kayıt</h3>
+					<div class="order">
+						<ArrowDownAZ /><select bind:value={sort} aria-label="Sıralama">
+							<option value="recent">Son güncellenen</option><option value="az">
+								Başlık (A–Z)
+							</option><option value="favorite">Önce favoriler</option>
+						</select>
+					</div>
+					<button
+						class="icon"
+						aria-label={compact ? 'Kart görünümü' : 'Liste görünümü'}
+						title={compact ? 'Kart görünümü' : 'Liste görünümü'}
+						onclick={() => {
+							compact = !compact;
+							localStorage.setItem('posecret.view', compact ? 'compact' : 'grid');
+						}}
+					>
+						{#if compact}<LayoutGrid />{:else}<LayoutList />{/if}
+					</button>
+				</div>
+				<section class="records" class:dense={compact} aria-label="Kasa kayıtları">
 					{#each filteredRecords as record (record.id)}
 						<RecordCard
 							{update}
@@ -830,6 +1137,36 @@
 			/>
 		</main>
 	</div>
+	{#if configuring}
+		<Modal
+			title={native && !configuringKey ? 'Biyometrik kilit' : 'Geçiş anahtarı oluştur'}
+			compact
+			close={resetQuick}
+		>
+			<form onsubmit={setupQuick}>
+				<p>
+					{native && !configuringKey
+						? 'Kasa parolanı doğrula, ardından cihazının parmak izi veya güçlü biyometri istemini onayla.'
+						: 'Kasa parolanı doğrula. Cihazın önce anahtarı oluşturmanı, sonra kullanmanı isteyecek. Şifreli bağlantı yalnızca bu cihazda saklanır.'}
+				</p>
+				<div>
+					<label for="proof">Kasa parolası</label><PasswordInput
+						data-initial
+						id="proof"
+						bind:value={proof}
+						autocomplete="current-password"
+						required
+						disabled={quickBusy}
+					/>
+				</div>
+				{#if quickError}<p role="alert" class="error">{quickError}</p>{/if}
+				<p class="fine">Kasa parolanı sakla. Cihaz değiştirirsen tekrar gerekecek.</p>
+				<Button type="submit" disabled={quickBusy} aria-busy={quickBusy}>
+					{quickBusy ? 'Cihaz onayı bekleniyor…' : 'Doğrula ve devam et'}
+				</Button>
+			</form>
+		</Modal>
+	{/if}
 	{#if showEditor}<RecordEditor
 			record={editingRecord}
 			onSave={saveRecord}

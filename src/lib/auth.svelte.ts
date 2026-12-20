@@ -28,6 +28,19 @@ class AuthStore {
 		}
 	}
 
+	async signInWithPasskey() {
+		this.busy = true;
+		this.clearMessages();
+		try {
+			const { data, error } = await getSupabaseClient().auth.signInWithPasskey();
+			if (error || !data?.user) throw error;
+			this.user = data.user;
+		} catch {
+			this.error = 'Geçiş anahtarıyla oturum açılamadı. Tekrar dene veya hesap parolanı kullan.';
+		} finally {
+			this.busy = false;
+		}
+	}
 	async signIn(email: string, password: string): Promise<void> {
 		this.busy = true;
 		this.error = null;

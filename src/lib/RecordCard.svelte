@@ -46,6 +46,18 @@
 		copied = $state(false);
 	let timer: ReturnType<typeof setTimeout>;
 	onDestroy(() => clearTimeout(timer));
+	$effect(() => {
+		if (!revealed) return;
+		const hide = () => {
+			revealed = false;
+		};
+		const timeout = setTimeout(hide, 15000);
+		document.addEventListener('visibilitychange', hide);
+		return () => {
+			clearTimeout(timeout);
+			document.removeEventListener('visibilitychange', hide);
+		};
+	});
 	async function copy(value: string) {
 		try {
 			await navigator.clipboard.writeText(value);
@@ -96,7 +108,14 @@
 						<RotateCcw />Geri yükle
 					</DropdownMenuItem>{:else}<DropdownMenuItem onSelect={edit}>
 						<Pencil />Düzenle
-					</DropdownMenuItem>{/if}<DropdownMenuItem variant="destructive" onSelect={remove}>
+					</DropdownMenuItem>{#if record.type === 'password' && record.username}
+						{@const username = record.username}<DropdownMenuItem onSelect={() => copy(username)}>
+							<Copy />Kullanıcı adını kopyala
+						</DropdownMenuItem>{/if}
+					{#if record.notes}<DropdownMenuItem onSelect={() => copy(record.notes)}>
+							<Copy />Notu kopyala
+						</DropdownMenuItem>{/if}
+				{/if}<DropdownMenuItem variant="destructive" onSelect={remove}>
 					<Trash2 />{record.deletedAt ? 'Kalıcı sil' : 'Çöpe taşı'}
 				</DropdownMenuItem>
 			</DropdownMenuContent>
@@ -118,6 +137,7 @@
 				<code>{revealed ? value || '—' : '••••••••••••'}</code>
 				<button
 					class="icon"
+					title={revealed ? 'Parolayı gizle' : 'Göster · 15 saniye'}
 					aria-label={revealed ? 'Parolayı gizle' : 'Parolayı göster'}
 					onclick={() => (revealed = !revealed)}
 				>

@@ -168,6 +168,9 @@ class VaultStore {
 		}
 	}
 
+	matchesPassword(value: string) {
+		return !this.locked && this.keyPassword === value;
+	}
 	lock(): void {
 		this.epoch++;
 		this.records = [];
