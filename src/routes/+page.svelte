@@ -79,10 +79,19 @@
 	const short = $derived(active.filter((r) => r.type === 'password' && r.password.length < 12));
 	const reused = $derived(active.filter((r) => r.type === 'password' && repeated.has(r.password)));
 	const missing = $derived(active.filter((r) => r.type === 'password' && !r.totp));
+	const stale = $derived(
+		active.filter(
+			(r) =>
+				r.type === 'password' &&
+				Date.now() - Date.parse(r.history?.[0]?.date ?? r.createdAt) >
+					183 * 24 * 60 * 60 * 1000,
+		),
+	);
 	const checks = $derived([
 		{ id: 'short', label: '12 karakterden kısa', rows: short },
 		{ id: 'reused', label: 'Tekrarlanan parolalar', rows: reused },
 		{ id: 'missing', label: 'TOTP kaydı yok', rows: missing },
+		{ id: 'stale', label: '6 aydan eski parola', rows: stale },
 	]);
 	const sections = $derived([
 		{ id: 'favorites', name: 'Favoriler', icon: Star, count: favorites.length },
@@ -370,11 +379,16 @@
 					return;
 				}
 				if (msg.id !== auth.user?.id) return;
+				if (msg.action === 'attemptFailed') {
+					quickError = msg.message || 'Parmak izi eşleşmedi. Tekrar dene.';
+					return;
+				}
 				if (msg.action !== 'status') {
 					quickBusy = false;
 					clearTimeout(nativeTimeout);
 				}
 				if (msg.action === 'password') {
+					quickError = '';
 					if (vault.locked && !vault.busy && !document.hidden && typeof msg.password === 'string')
 						await unlockWith(msg.password);
 					return;
@@ -920,7 +934,7 @@
 						{section === 'trash'
 							? 'Kayıtlar kalıcı olarak silene kadar burada kalır.'
 							: section === 'security'
-								? 'İncelemek istediğin grubu seç. TOTP bilgisi yalnızca kasadaki kayıtlara dayanır.'
+								? 'İncelemek istediğin grubu seç. Uzun süredir güncellenmeyen parolaları da gözden geçir.'
 								: 'Parolalarını ve gizli bilgilerini tek bir yerde yönet.'}
 					</p>
 				</div>
@@ -997,7 +1011,7 @@
 					</section>
 				{/if}
 				{#if quickError && !configuring}<p role="alert" class="error">{quickError}</p>{/if}
-				<section class="stats">
+				<section class="stats security-checks">
 					{#each checks as check}<button
 							class="panel stat"
 							aria-pressed={risk === check.id}

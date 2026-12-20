@@ -664,6 +664,9 @@ header > .row {
 .stats {
 	margin: var(--section) 0;
 }
+.security-checks {
+	grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
 .panel {
 	background: var(--card);
 	border: 1px solid var(--border);
@@ -1273,6 +1276,9 @@ nav summary {
 	width: 100%;
 }
 @media (max-width: 680px) {
+	.security-checks {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
 	.intro h1 {
 		padding-right: 134px;
 	}
@@ -1321,6 +1327,7 @@ nav summary {
 	margin: 24px 0 0;
 	gap: 16px;
 	flex-wrap: wrap;
+	background: linear-gradient(120deg, var(--card), var(--soft));
 }
 .access .tile {
 	width: 48px;
